@@ -1241,3 +1241,15 @@ def test_extract_loci_soft_mask_refuses_a_one_hot_dict():
 
 	with pytest.raises(ValueError, match="soft_mask"):
 		extract_loci(loci, sequences, in_window=8, soft_mask=True)
+
+
+def test_extract_loci_soft_mask_is_keyword_only(tmp_path):
+	"""Adding soft_mask must not shift the positional parameters before it."""
+
+	import inspect
+
+	parameters = list(inspect.signature(extract_loci).parameters.values())
+	names = [p.name for p in parameters]
+	assert names.index("verbose") < names.index("soft_mask")
+	assert parameters[names.index("soft_mask")].kind == \
+		inspect.Parameter.KEYWORD_ONLY

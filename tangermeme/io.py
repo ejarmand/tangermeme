@@ -264,8 +264,9 @@ def extract_loci(
 	ignore: list[str] = ['N'],
 	exclusion_lists: str | pandas.DataFrame | list | None = None,
 	return_mask: bool = False,
-	soft_mask: bool = False,
 	verbose: bool = False,
+	*,
+	soft_mask: bool = False,
 ) -> tuple:
 	"""Extract sequence and signal information for each provided locus.
 
@@ -405,6 +406,9 @@ def extract_loci(
 		loci have been filtered out because of falling off the edge of chromosomes
 		or the signal not falling in the specified boundaries. Default is False.
 
+	verbose: bool, optional
+		Whether to display a progress bar while loading. Default is False.
+
 	soft_mask: bool, optional
 		Whether to append a soft-masking channel to each one-hot encoded
 		sequence. Soft-masking (e.g. from RepeatMasker or Tandem Repeats
@@ -413,9 +417,6 @@ def extract_loci(
 		otherwise, yielding sequences of shape (len(alphabet)+1, length).
 		Requires a FASTA sequence source (not a pre-encoded dict). Default
 		is False.
-
-	verbose: bool, optional
-		Whether to display a progress bar while loading. Default is False.
 
 
 	Returns
