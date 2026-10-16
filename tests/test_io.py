@@ -1220,3 +1220,24 @@ def test_interleave_loci_empty_dataframe():
 
 
 
+
+
+def test_extract_loci_soft_mask_appends_a_lowercase_channel(tmp_path):
+	fasta = tmp_path / "soft.fa"
+	fasta.write_text(">chr1\nACGTacgtNNACgtAC\n")
+	loci = pandas.DataFrame({"chrom": ["chr1"], "start": [4], "end": [12]})
+
+	X = extract_loci(loci, str(fasta), in_window=8, soft_mask=True)
+	X_plain = extract_loci(loci, str(fasta), in_window=8)
+
+	assert X.shape == (1, 5, 8)
+	assert torch.equal(X[:, :4], X_plain)
+	assert X[0, 4].tolist() == [1, 1, 1, 1, 0, 0, 0, 0]
+
+
+def test_extract_loci_soft_mask_refuses_a_one_hot_dict():
+	sequences = {"chr1": one_hot_encode("ACGTACGTACGT")}
+	loci = pandas.DataFrame({"chrom": ["chr1"], "start": [2], "end": [10]})
+
+	with pytest.raises(ValueError, match="soft_mask"):
+		extract_loci(loci, sequences, in_window=8, soft_mask=True)

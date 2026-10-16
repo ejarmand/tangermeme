@@ -264,6 +264,7 @@ def extract_loci(
 	ignore: list[str] = ['N'],
 	exclusion_lists: str | pandas.DataFrame | list | None = None,
 	return_mask: bool = False,
+	soft_mask: bool = False,
 	verbose: bool = False,
 ) -> tuple:
 	"""Extract sequence and signal information for each provided locus.
@@ -404,13 +405,22 @@ def extract_loci(
 		loci have been filtered out because of falling off the edge of chromosomes
 		or the signal not falling in the specified boundaries. Default is False.
 
+	soft_mask: bool, optional
+		Whether to append a soft-masking channel to each one-hot encoded
+		sequence. Soft-masking (e.g. from RepeatMasker or Tandem Repeats
+		Finder) is stored as lowercase letters in the FASTA; when True, an
+		extra channel is added that is 1 where the base was lowercase and 0
+		otherwise, yielding sequences of shape (len(alphabet)+1, length).
+		Requires a FASTA sequence source (not a pre-encoded dict). Default
+		is False.
+
 	verbose: bool, optional
 		Whether to display a progress bar while loading. Default is False.
 
 
 	Returns
 	-------
-	seqs: torch.tensor, shape=(n, 4, in_window+2*max_jitter)
+	seqs: torch.tensor, shape=(n, 4 (+1 if soft_mask), in_window+2*max_jitter)
 		The extracted sequences in the same order as the loci in the locus
 		file after optional filtering by chromosome.
 
@@ -514,10 +524,26 @@ def extract_loci(
 
 		# Extract a window of sequence using the input size
 		if isinstance(sequences, dict):
+			if soft_mask:
+				raise ValueError("soft_mask=True requires a FASTA sequence "
+					"source so that letter case can be read; a pre-encoded "
+					"dict carries no case information.")
 			seq = sequences[str(chrom)][:, start:end]
 		else:
-			seq = one_hot_encode(sequences[str(chrom)][start:end].seq.upper(),
-				alphabet=alphabet, ignore=ignore)
+			raw = sequences[str(chrom)][start:end].seq
+			seq = one_hot_encode(raw.upper(), alphabet=alphabet, ignore=ignore)
+			if soft_mask:
+				# Soft-masking (RepeatMasker/TRF etc.) is encoded as
+				# lowercase in the FASTA. Read it off the same `raw` window
+				# the one-hot came from — so the mask is aligned to the
+				# bases by construction — and append it as an extra channel
+				# (1 = soft-masked, 0 = not). `bytearray(..., "utf8")`
+				# matches one_hot_encode's own byte handling; for ASCII
+				# FASTA one byte per character keeps lengths in lockstep.
+				b = numpy.frombuffer(bytearray(raw, "utf8"), dtype=numpy.uint8)
+				mask = ((b >= 97) & (b <= 122)).astype(numpy.int8)  # a-z
+				mask = torch.from_numpy(mask).to(seq.dtype)[None, :]
+				seq = torch.cat([seq, mask], dim=0)
 
 		kept_mask.append(True)
 		seqs.append(seq)
