@@ -832,6 +832,29 @@ def _read_fasta_windows(fasta, windows, length, alphabet, ignore,
 	return X
 
 
+def _read_soft_mask_windows(fasta, chroms, starts, width):
+	"""Return an int8 array, shape (n, width), that is 1 where a window's
+	base is lowercase in the FASTA and 0 otherwise.
+
+	Each window is read through pyfaidx, which keeps the case of the file.
+	"""
+
+	mask = numpy.empty((len(starts), width), dtype=numpy.int8)
+	for i, (chrom, start) in enumerate(zip(chroms, starts.tolist())):
+		seq = fasta[str(chrom)][start:start + width]
+		if not isinstance(seq, str):
+			seq = seq.seq
+
+		b = numpy.frombuffer(seq.encode('ascii', 'replace'), dtype=numpy.uint8)
+		if len(b) != width:
+			raise ValueError("Read {} bases of {} for the soft mask of {} {}."
+				.format(len(b), width, chrom, start))
+
+		mask[i] = (b >= 97) & (b <= 122)
+
+	return mask
+
+
 def extract_loci(
 	loci: str | os.PathLike | pandas.DataFrame | list,
 	sequences: str | os.PathLike | pyfaidx.Fasta | dict,
@@ -853,6 +876,8 @@ def extract_loci(
 	verbose: bool = False,
 	n_jobs: int = 4,
 	return_packed: bool = False,
+	*,
+	soft_mask: bool = False,
 ) -> torch.Tensor | PackedSequence | list[torch.Tensor | PackedSequence]:
 	"""Extract sequence and signal information for each provided locus.
 
@@ -1054,9 +1079,18 @@ def extract_loci(
 		unknown characters. The signals are returned as they are otherwise.
 		Default is False.
 
+	soft_mask: bool, optional
+		Whether to append a channel that is 1 where the FASTA base is
+		lowercase, as soft-masking (RepeatMasker, Tandem Repeats Finder)
+		writes it, and 0 otherwise, after the alphabet's channels. It is read
+		from the same windows as the sequences. Needs a FASTA sequence
+		source, since a one-hot dictionary carries no case, and cannot be
+		combined with `return_packed`. Keyword-only. Default is False.
+
 	Returns
 	-------
-	seqs: torch.tensor, shape=(n, len(alphabet), in_window+2*max_jitter)
+	seqs: torch.tensor, shape=(n, len(alphabet) (+1 with soft_mask),
+		in_window+2*max_jitter)
 		The extracted sequences in the same order as the loci in the locus
 		file after optional filtering by chromosome, as a contiguous tensor of
 		dtype int8, or of the dtype of the values of `sequences` when it is a
@@ -1097,6 +1131,16 @@ def extract_loci(
 		raise ValueError("n_loci must be at least 1 or None.")
 
 	_check_packable(return_packed, len(alphabet), "the alphabet")
+
+	if soft_mask and return_packed:
+		raise ValueError("soft_mask cannot be combined with return_packed; " +
+			"a PackedSequence holds only the alphabet's characters.")
+
+	if soft_mask and not isinstance(sequences, (str, os.PathLike,
+			pyfaidx.Fasta)):
+		raise ValueError("soft_mask=True needs a FASTA sequence source so " +
+			"that letter case can be read; a one-hot dictionary carries no " +
+			"case.")
 
 	if isinstance(n_jobs, bool) or not isinstance(n_jobs, (int, numpy.integer)):
 		raise TypeError("n_jobs must be an integer.")
@@ -1284,6 +1328,11 @@ def extract_loci(
 						ignore, n_jobs=threads)
 
 				chunks.append(pack(seqs) if return_packed else seqs)
+
+		if soft_mask:
+			mask = _read_soft_mask_windows(sequences, loci_chroms,
+				mids - in_width - max_jitter, width)
+			chunks = [numpy.concatenate([chunks[0], mask[:, None]], axis=1)]
 	finally:
 		if opened_fasta:
 			sequences.close()
