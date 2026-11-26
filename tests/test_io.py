@@ -4323,3 +4323,64 @@ def test_extract_loci_figwig_held_tracks(fw_paths):
 
 	assert y.shape == (5, 1, 10)
 	assert torch.equal(y, expected)
+
+
+def test_extract_loci_soft_mask_appends_a_lowercase_channel(tmp_path):
+	fasta = tmp_path / "soft.fa"
+	fasta.write_text(">chr1\nACGTacgtNNACgtAC\n")
+	loci = pandas.DataFrame({"chrom": ["chr1"], "start": [4], "end": [12]})
+
+	X = extract_loci(loci, str(fasta), in_window=8, soft_mask=True)
+	X_plain = extract_loci(loci, str(fasta), in_window=8)
+
+	assert X.shape == (1, 5, 8)
+	assert X.dtype == X_plain.dtype
+	assert torch.equal(X[:, :4], X_plain)
+	assert X[0, 4].tolist() == [1, 1, 1, 1, 0, 0, 0, 0]
+
+
+def test_extract_loci_soft_mask_follows_jitter_and_line_breaks(tmp_path):
+	"""The mask covers the jittered window, across FASTA line ends, for
+	several loci on several chromosomes."""
+
+	fasta = tmp_path / "soft.fa"
+	fasta.write_text(">chr1\nACGTac\ngtNNAC\ngtAC\n>chr2\naaaaCCCC\nccccGGGG\n")
+	loci = pandas.DataFrame({"chrom": ["chr1", "chr2"], "start": [8, 6],
+		"end": [12, 10]})
+
+	X = extract_loci(loci, str(fasta), in_window=4, max_jitter=2,
+		soft_mask=True)
+
+	assert X.shape == (2, 5, 8)
+	assert X[0, 4].tolist() == [1, 1, 0, 0, 0, 0, 1, 1]
+	assert X[1, 4].tolist() == [0, 0, 0, 0, 1, 1, 1, 1]
+
+
+def test_extract_loci_soft_mask_refuses_a_one_hot_dict():
+	sequences = {"chr1": one_hot_encode("ACGTACGTACGT")}
+	loci = pandas.DataFrame({"chrom": ["chr1"], "start": [2], "end": [10]})
+
+	with pytest.raises(ValueError, match="soft_mask"):
+		extract_loci(loci, sequences, in_window=8, soft_mask=True)
+
+
+def test_extract_loci_soft_mask_refuses_return_packed(tmp_path):
+	fasta = tmp_path / "soft.fa"
+	fasta.write_text(">chr1\nACGTacgtNNACgtAC\n")
+	loci = pandas.DataFrame({"chrom": ["chr1"], "start": [4], "end": [12]})
+
+	with pytest.raises(ValueError, match="soft_mask"):
+		extract_loci(loci, str(fasta), in_window=8, soft_mask=True,
+			return_packed=True)
+
+
+def test_extract_loci_soft_mask_is_keyword_only():
+	"""Adding soft_mask must not shift the positional parameters before it."""
+
+	import inspect
+
+	parameters = list(inspect.signature(extract_loci).parameters.values())
+	names = [p.name for p in parameters]
+	assert names.index("return_packed") < names.index("soft_mask")
+	assert parameters[names.index("soft_mask")].kind == \
+		inspect.Parameter.KEYWORD_ONLY
