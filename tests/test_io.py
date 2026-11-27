@@ -4411,19 +4411,20 @@ if sys.argv[1] == "without_restore":
 # More rows than _ROWS_PER_TASK, so the fasta is read in parallel.
 loci = pandas.DataFrame({"chrom": "chr1", "start": range(60, 220),
 	"end": range(61, 221)})
-extract_loci(loci, "tests/data/test.fa", signals=["tests/data/test.bw"],
-	in_window=100, out_window=50, n_jobs=4)
+extract_loci(loci, "tests/data/test.fa", signals=[sys.argv[2]],
+	in_window=100, out_window=50, n_jobs=4, soft_mask=sys.argv[3] == "1")
 
 print(torch.get_num_threads())
 """
 
 
-def _threads_after(mode):
+def _threads_after(mode, signal="tests/data/test.bw", soft_mask=False):
 	import subprocess
 
 	env = {k: v for k, v in os.environ.items() if k not in ("NUMBA_NUM_THREADS",
 		"OMP_NUM_THREADS")}
-	out = subprocess.run([sys.executable, "-c", _THREADS_SCRIPT, mode],
+	out = subprocess.run([sys.executable, "-c", _THREADS_SCRIPT, mode,
+		str(signal), "1" if soft_mask else "0"],
 		capture_output=True, text=True, env=env, check=True,
 		cwd=pathlib.Path(__file__).resolve().parents[1])
 	return int(out.stdout.split()[-1])
@@ -4439,3 +4440,36 @@ def test_extract_loci_keeps_torch_thread_count():
 		pytest.skip("starting numba does not change PyTorch's thread count here")
 
 	assert _threads_after("extract_loci") == 4
+
+
+@pytest.mark.parametrize("soft_mask", [False, True])
+def test_extract_loci_keeps_torch_thread_count_figwig_file(tmp_path, soft_mask):
+	"""The thread count also holds when the signal is a figwig file, read by
+	FigWigReader rather than with the bigWigs, with and without the soft
+	mask channel. Each case runs in a fresh interpreter."""
+
+	if _threads_after("without_restore") == 4:
+		pytest.skip("starting numba does not change PyTorch's thread count here")
+
+	path = _write_figwig(str(tmp_path / "test.fw"), ["tests/data/test.bw"],
+		['test'])
+	assert _threads_after("extract_loci", path, soft_mask) == 4
+
+
+def test_extract_loci_soft_mask_with_figwig_file(fw_paths):
+	"""A figwig file gives the signals its bigWigs give alongside the soft
+	mask channel, which reads only the FASTA."""
+
+	X, y = extract_loci("tests/data/test.bed", "tests/data/test.fa",
+		[fw_paths['both']], in_window=8, out_window=10, soft_mask=True)
+	X_bw, y_bw = extract_loci("tests/data/test.bed", "tests/data/test.fa",
+		["tests/data/test.bw", "tests/data/test2.bw"], in_window=8,
+		out_window=10, soft_mask=True)
+	X_plain = extract_loci("tests/data/test.bed", "tests/data/test.fa",
+		in_window=8)
+
+	assert X.shape == (X_plain.shape[0], 5, 8)
+	assert torch.equal(X, X_bw)
+	assert torch.equal(X[:, :4], X_plain)
+	assert y.dtype == torch.float32
+	assert torch.equal(y, y_bw)
