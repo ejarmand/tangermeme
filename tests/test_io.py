@@ -4173,3 +4173,58 @@ def test_extract_loci_soft_mask_is_keyword_only():
 	assert names.index("return_packed") < names.index("soft_mask")
 	assert parameters[names.index("soft_mask")].kind == \
 		inspect.Parameter.KEYWORD_ONLY
+
+
+_THREADS_SCRIPT = """
+import sys, contextlib, warnings
+import numba, pandas, torch
+import tangermeme.utils
+from tangermeme.io import extract_loci
+warnings.simplefilter("ignore")
+torch.set_num_threads(4)
+
+if sys.argv[1] == "without_restore":
+	# _numba_threads as it was before it restored PyTorch's thread count.
+	@contextlib.contextmanager
+	def _numba_threads(n_jobs):
+		previous = numba.get_num_threads()
+		numba.set_num_threads(max(1, min(int(n_jobs),
+			numba.config.NUMBA_NUM_THREADS)))
+		try:
+			yield
+		finally:
+			numba.set_num_threads(previous)
+
+	tangermeme.utils._numba_threads = _numba_threads
+
+# More rows than _ROWS_PER_TASK, so the fasta is read in parallel.
+loci = pandas.DataFrame({"chrom": "chr1", "start": range(60, 220),
+	"end": range(61, 221)})
+extract_loci(loci, "tests/data/test.fa", signals=["tests/data/test.bw"],
+	in_window=100, out_window=50, n_jobs=4)
+
+print(torch.get_num_threads())
+"""
+
+
+def _threads_after(mode):
+	import subprocess
+
+	env = {k: v for k, v in os.environ.items() if k not in ("NUMBA_NUM_THREADS",
+		"OMP_NUM_THREADS")}
+	out = subprocess.run([sys.executable, "-c", _THREADS_SCRIPT, mode],
+		capture_output=True, text=True, env=env, check=True,
+		cwd=pathlib.Path(__file__).resolve().parents[1])
+	return int(out.stdout.split()[-1])
+
+
+def test_extract_loci_keeps_torch_thread_count():
+	"""Starting numba's OpenMP threading layer resets the OpenMP thread count
+	that PyTorch shares. extract_loci, whose parallel fasta reader starts it,
+	keeps the count PyTorch had, here with signals read by figwig. Each case
+	runs in a fresh interpreter, since the layer starts once per process."""
+
+	if _threads_after("without_restore") == 4:
+		pytest.skip("starting numba does not change PyTorch's thread count here")
+
+	assert _threads_after("extract_loci") == 4
